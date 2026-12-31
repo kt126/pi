@@ -1,4 +1,4 @@
-import { type AssistantMessage, fauxAssistantMessage, fauxText, fauxToolCall, Type } from "@earendil-works/pi-ai";
+import { type AssistantMessage, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import {
 	AgentDoc,
 	type Conversation,
@@ -7,6 +7,7 @@ import {
 	type NestedToolExecutionResult,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
 import { type ChatSetup, chatSetup, openChat } from "./chat-support.ts";
 import { addTool } from "./harness-support.ts";
@@ -16,7 +17,7 @@ function tool(name: string, extra: Partial<ToolRegistration> = {}): ToolRegistra
 	return defineTool({
 		name,
 		description: name,
-		parameters: Type.Object({}),
+		parameters: obj({}),
 		execute: async () => ({ output: [{ type: "text", text: `${name} ran` }] }),
 		...extra,
 	});
@@ -34,7 +35,7 @@ function prober(names: readonly string[]) {
 	const registration = defineTool({
 		name: "probe",
 		description: "probe",
-		parameters: Type.Object({}),
+		parameters: obj({}),
 		execute: async (_args, api, callContext) => {
 			for (const name of names) received.set(name, await api.executeTool(name, {}, callContext));
 			return {};
@@ -72,6 +73,23 @@ describe("who may call a tool", () => {
 		expect(probe.received.get("script")?.diagnostics[0]?.code).toBe("tool_unavailable");
 		expect(probe.received.get("hidden")).toMatchObject({ isError: false, structuredOutput: "hidden ran" });
 		expect(probe.received.get("both")).toMatchObject({ isError: false, structuredOutput: "both ran" });
+		await harness.close(context);
+	});
+
+	it("tells a tool who called it", async () => {
+		const seen: string[] = [];
+		const asked = tool("asked", {
+			execute: async (_args, api) => {
+				seen.push(api.caller);
+				return {};
+			},
+		});
+		const probe = prober(["asked"]);
+		const setup = await setupWith([asked, probe.registration]);
+		setup.faux.setResponses([call("asked"), call("probe", "c2"), DONE]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+		expect(seen).toEqual(["model", "tools"]);
 		await harness.close(context);
 	});
 
